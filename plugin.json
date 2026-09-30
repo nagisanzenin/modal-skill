@@ -1,0 +1,5 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "modal-skill",
+  "description": "Field-tested playbook for agents that run GPU jobs on Modal on a small budget: detached server-bounded runs, a reserve-then-reconcile budget ledger, watchdogs, GPU sizing, and a symptom-to-fix table."
+}

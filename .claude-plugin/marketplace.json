@@ -1,0 +1,12 @@
+{
+  "name": "modal-skill",
+  "description": "Modal Skill: run GPU jobs on Modal from any agent, detached, bounded and paid for on purpose.",
+  "owner": { "name": "Quan Duong" },
+  "plugins": [
+    {
+      "name": "modal-skill",
+      "source": "./",
+      "description": "Field-tested playbook for agents that run GPU jobs on Modal on a small budget: detached server-bounded runs, a reserve-then-reconcile budget ledger, watchdogs, GPU sizing, and a symptom-to-fix table."
+    }
+  ]
+}
