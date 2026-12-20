@@ -92,5 +92,5 @@ Not affiliated with Modal Labs.
 
 ---
 
-<sub>MIT · Distilled from running real GPU campaigns on a small budget, so the next agent starts from rules instead of
+<sub>MITNC-1.0 · Distilled from running real GPU campaigns on a small budget, so the next agent starts from rules instead of
 re-paying for them.</sub>
