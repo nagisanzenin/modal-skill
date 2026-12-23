@@ -24,9 +24,11 @@ Install check (CPU only, no account, no spend): `python3 "$MS/scripts/selftest.p
 
 1. **Spend needs a human yes and a dollar cap.** Before the first paid job of a session, get an explicit authorization
    with a $ cap from the account owner and record it in the ledger (`ledger.py init --authorization "..."`).
-2. **Reserve before you spend, hold until the bill.** Every paid job gets a worst-case reservation first
-   (`ledger.py reserve`). Release it only against the job's completed-hour per-app bill (`ledger.py reconcile`),
-   never on elapsed time.
+2. **Quote live, reserve before you spend, hold until the bill.** Never guess cost from GPU list price alone: Modal
+   bills GPU + CPU + RAM additively (`max(request, actual)`). Always quote and reserve with exact container hardware
+   (`ledger.py quote` / `ledger.py reserve --gpu ... --cpu ... --memory-gib ... --timeout-s ...`), which queries live
+   `modal billing rates --json` and refuses under-reservations at `$0`. Release a reservation only against the job's
+   completed-hour per-app bill (`ledger.py reconcile`), never on elapsed time.
 3. **The local client is only a launcher.** Anything over a few minutes: `modal run --detach` under `nohup`, with
    server-side bounds: function `timeout`, an in-container deadline, `retries=0`, no warm pool. A local
    `.get(timeout=)` stops nothing in the cloud.
@@ -61,9 +63,11 @@ First copy `scripts/ledger.py` and `scripts/modal_task.py` from this skill into 
 template finds the project root one level above itself), then:
 
 ```bash
-python3 scripts/ledger.py init --ledger runs/ledger_s1.json --cap 10 --workspace-left 25 \
-        --authorization "owner OK 2026-09-30, cap \$10"                       # once per authorized session
-python3 scripts/ledger.py reserve    --ledger runs/ledger_s1.json --job train_01 --usd 1.90
+python3 scripts/ledger.py quote      --gpu L4 --cpu 2 --memory-gib 16 --work-s 1100 --timeout-s 1220
+python3 scripts/ledger.py init       --ledger runs/ledger_s1.json --cap 10 --workspace-left 25 \
+        --authorization "owner OK 2026-12-23, cap \$10"                       # once per authorized session
+python3 scripts/ledger.py reserve    --ledger runs/ledger_s1.json --job train_01 \
+        --gpu L4 --cpu 2 --memory-gib 16 --work-s 1100 --timeout-s 1220
 nohup modal run --detach scripts/modal_task.py --job train_01 > runs/logs/train_01.log 2>&1 &
 python3 scripts/ledger.py dispatched --ledger runs/ledger_s1.json --job train_01 --app-id ap-...   # id from the log
 modal volume ls <volume> train_01                                             # done when status.json exists
@@ -73,9 +77,10 @@ python3 scripts/ledger.py complete   --ledger runs/ledger_s1.json --job train_01
 python3 scripts/ledger.py reconcile  --ledger runs/ledger_s1.json --job train_01    # after the hourly bill lands
 ```
 
-`ledger.py` refuses (at $0) on: cap exceeded, workspace headroom exceeded, job-id reuse, an unreconciled failed job,
-too many jobs in flight, or a month rollover. A refusal is the guard working; do not route around it (never raise a
-cap, relabel a ledger or reuse a job id to fit). Ask the owner instead.
+`ledger.py` refuses (at $0) on: under-reservation vs live `modal billing rates --json`, cap exceeded, workspace
+headroom exceeded, job-id reuse, an unreconciled failed job, too many jobs in flight, or a month rollover. A refusal
+is the guard working; do not route around it (never raise a cap, relabel a ledger or reuse a job id to fit). Ask the
+owner instead.
 
 ## 4 · Reporting
 

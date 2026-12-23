@@ -1,6 +1,6 @@
 {
   "name": "modal-skill",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Field-tested playbook for agents that run GPU jobs on Modal on a small budget: detached server-bounded runs, a reserve-then-reconcile budget ledger, watchdogs, GPU sizing, and a symptom-to-fix table.",
   "author": { "name": "Quan Duong" },
   "homepage": "https://github.com/nagisanzenin/modal-skill",

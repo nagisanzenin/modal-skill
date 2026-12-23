@@ -26,6 +26,8 @@ import modal
 APP_NAME = "myproj-task"           # one literal name per project/campaign, so a watchdog can stop it by name
 VOLUME = "myproj-results"
 GPU = "L4"                          # cheapest class that fits (references/gpu-sizing.md)
+CPU = 2.0                           # keep GPU container CPU lean; Modal bills max(request, actual) additively!
+MEMORY_MB = 16384                   # explicit MiB request (16 GiB) so ledger.py quote/reserve matches exact container
 WORK_S = 1100                       # hard work deadline per window; checkpoint at the window end, resume under a new id
 PROJECT_ITEMS = ["src", "configs", "pyproject.toml"]   # shipped code; data comes from the Volume or a data store
 EXCLUDE = {".venv", ".git", "runs", "data", "__pycache__", ".pytest_cache"}
@@ -44,9 +46,9 @@ image = (
 vol = modal.Volume.from_name(VOLUME, create_if_missing=True)
 
 
-@app.function(image=image, gpu=GPU, volumes={"/results": vol}, timeout=WORK_S + 120, startup_timeout=300,
-              retries=0, max_containers=1, min_containers=0, buffer_containers=0, scaledown_window=2,
-              single_use_containers=True)
+@app.function(image=image, gpu=GPU, cpu=CPU, memory=MEMORY_MB, volumes={"/results": vol}, timeout=WORK_S + 120,
+              startup_timeout=300, retries=0, max_containers=1, min_containers=0, buffer_containers=0,
+              scaledown_window=2, single_use_containers=True)
 def run(job: str, bundle_b64: str) -> dict:
     t0 = time.time()
     out = Path("/results") / job

@@ -25,8 +25,8 @@ follows by default. Every rule has a receipt in [`lessons.md`](skills/modal/refe
 | [`references/gpu-sizing.md`](skills/modal/references/gpu-sizing.md) | measured fits and timings (T4 → H100), honest latency benchmarking, when *not* to use Modal |
 | [`references/payloads-data.md`](skills/modal/references/payloads-data.md) | shipping code without import holes, content-addressed data, macOS tar traps |
 | [`references/drivers.md`](skills/modal/references/drivers.md) | one driver per campaign, multi-agent etiquette, cloud agent sessions, macOS gotchas |
-| [`references/lessons.md`](skills/modal/references/lessons.md) | 29 symptom → cause → fix rows |
-| [`scripts/ledger.py`](skills/modal/scripts/ledger.py) | stdlib-only budget ledger: `init / reserve / dispatched / complete / reconcile / status / close`, refuses at $0 |
+| [`references/lessons.md`](skills/modal/references/lessons.md) | 32 symptom → cause → fix rows |
+| [`scripts/ledger.py`](skills/modal/scripts/ledger.py) | stdlib-only live cost quoter & budget ledger: `quote / init / reserve / dispatched / complete / reconcile / status / close`, refuses under-reservations at $0 |
 | [`scripts/modal_task.py`](skills/modal/scripts/modal_task.py) | a detached, server-bounded task template with a replay guard and a `status.json` done marker |
 | [`scripts/selftest.py`](skills/modal/scripts/selftest.py) | ledger tests against a fake `modal` CLI: no account, no network, no spend |
 
@@ -78,9 +78,11 @@ Just ask your agent to do Modal work — "train this on an A100 on Modal, cap $5
 
 ## Scope
 
-Measured on Modal client 1.5.x in September 2026, with small encoders (149M–421M) and a 27B LoRA. Modal's API, limits
-and prices move; the skill tells the agent to re-check `modal billing rates` and `--help` rather than trust a number
-here. Facts about the CLI and SDK were checked against client 1.5.5 and the official docs on 2026-09-30.
+Measured on Modal client 1.5.x–1.7.1 (September–December 2026), with small encoders (149M–421M), a 27B LoRA, and 30B
+Sparse MoE (`llama.cpp` GGUF) runs. Modal's API, limits and prices move; `ledger.py quote` and hardware-backed
+`ledger.py reserve` query `modal billing rates --json` live (accounting for additive `max(request, actual)` CPU + RAM
+charges on top of GPU). Facts about the CLI, billing rates, and SDK were re-checked against client 1.7.1 and the
+official docs on 2026-12-23.
 
 Not affiliated with Modal Labs.
 
