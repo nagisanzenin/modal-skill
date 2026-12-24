@@ -67,8 +67,8 @@ restart from doubling the work, and the ledger holds the reservation until the r
 
 ```
 hardware:  manual --usd >= computed worst-case reserve(gpu, cpu, memory_gib, timeout_s)
-session:   spent + held + R ≤ ledger cap           spent = max(compute_delta, Σ reconciled bills)
-workspace: meter_high + carried + held + R + buffer ≤ workspace cap
+session:   max(meter_delta, rec + h_complete) + h_running + h_failed + R ≤ ledger cap
+workspace: max(meter_high, baseline + rec + h_complete) + carried + h_running + h_failed + R + buffer ≤ workspace cap
 workspace cap = meter at ledger creation + owner-stated dashboard "left" − $1 margin (dashboard/meter lag)
 ```
 
@@ -78,15 +78,21 @@ Consequences that each bit a real campaign:
   `metered_cost`, which includes `volumes` storage (often 100% offset by `free_storage`). `ledger.py` tracks
   `metered_cost_breakdown.ephemeral_apps` for session compute spend (when present) and logs `billed_cost` in `status`,
   while keeping gross `metered_cost` for the workspace provider cap.
+- **Zero-wait stopped-app hold tightening & exact anti-double-count (v1.2.0).** Previously, finished jobs held their
+  full `timeout_s` worst-case reservation *and* got added on top of `meter_delta` until the hourly `:05` invoice landed,
+  stalling tight-cap multi-stage campaigns for 40–55 min between jobs. Now:
+  1. On `ledger.py complete` (non-failed jobs only), `ledger.py` queries `modal app list --json`; if Modal confirms
+     `state == "stopped"` and `tasks == 0`, it tightens `held_usd` down to the server-verified actual-duration upper
+     bound `ceil((actual_s + 60s) × rate_s × 1.15)` (never loosening above `reserved_usd`, and never tightening failed
+     or still-active jobs).
+  2. On `ledger.py reserve`, committed spend uses `max(meter_delta, reconciled + h_complete) + h_running + h_failed`,
+     eliminating double-counting of completed jobs while still catching meter lag, burst overspend, and other projects.
 - **The meter is the whole workspace, not your project.** Other projects on the same workspace eat your ledger's
   cap. In one ledger, `$15.44` of "spent" held only `$5.60` of its own spend. Plan for others' spend, or give each
   project its own Modal workspace.
-- **Double count → size the cap at ≈ 2 × the reservations in flight.** A finished but unreconciled job counts twice:
-  once in the meter (its real cost b) and once in `held` (its reservation R). Cap ≳ other spend + Σ(b + R) + R_next ≈
-  2 × ΣR when b ≤ R. A smaller cap is still safe, but jobs then serialize behind hourly bills (8 jobs took ~5 h at a
-  cap that held 3 reservations).
-- **Bills are hourly.** A reservation can be released only after the bill for the last hour the job touched, a few
-  minutes past the next hour boundary (stopped 19:12 → reconcile from ~20:05).
+- **Bills are still hourly for final reconciliation.** Always run `ledger.py reconcile` once the job's last hour closes
+  (`~:05` past the hour) to log exact per-app `bill_usd` and `bill_to_reserve_ratio`, even though you no longer have to
+  stall the next stage waiting for it.
 - **Sequential ledgers.** Keep a hard per-ledger maximum (e.g. `$20`) and split bigger authorizations into ledgers s1,
   s2, … Close one before you init the next. Never reopen, relabel or reuse a ledger. A closed ledger still reconciles
   its held jobs, and those holds count against the next ledger's workspace check (`carried`).

@@ -150,8 +150,68 @@ def test_flow():
     assert 'failed' in run(tmp, 'reserve', '--job', 'd', '--usd', '1').stderr
 
 
+def test_tighten_hold_and_no_double_count():
+    """Stopped verified complete jobs tighten timeout hold to actual-duration upper bound & never double-count with meter."""
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / 'modal').write_text(FAKE)
+    (tmp / 'modal').chmod(0o755)
+    fake(tmp, meter=100.0, ephemeral=50.0, volumes=50.0, billed=20.0)
+    assert run(tmp, 'init', '--cap', '5.0', '--workspace-left', '10.0').returncode == 0
+    # Reserve H200 4c-48G with 34m timeout -> $3.94 worst-case hold
+    r = run(tmp, 'reserve', '--job', 'stage3', '--gpu', 'H200', '--cpu', '4', '--memory-gib', '48',
+            '--work-s', '1920', '--timeout-s', '2040', '--startup-s', '120')
+    assert r.returncode == 0, r.stderr
+    assert run(tmp, 'dispatched', '--job', 'stage3', '--app-id', 'ap-s3').returncode == 0
+    # Server verifies app stopped after 840s (14 min) with tasks=0
+    t_stop = datetime.now(timezone.utc)
+    t_start = t_stop - timedelta(seconds=840)
+    fake(tmp, meter=101.32, ephemeral=51.32, volumes=50.0, billed=21.32,
+         apps=[{'app_id': 'ap-s3', 'state': 'stopped', 'tasks': '0',
+                'created_at': t_start.isoformat(), 'stopped_at': t_stop.isoformat()}])
+    rc = run(tmp, 'complete', '--job', 'stage3')
+    assert rc.returncode == 0 and 'tightened hold' in rc.stdout, rc.stdout + rc.stderr
+    led = json.loads((tmp / 'l.json').read_text())
+    # Hold tightened from $3.94 down to ~$1.60 ((840+60)*0.00154533*1.15 = $1.60)
+    assert 1.50 <= led['jobs']['stage3']['held_usd'] <= 1.70, led['jobs']['stage3']
+    # Now reserve Stage 4 ($1.96) IMMEDIATELY with zero hourly wait!
+    # Old double-count code had 1.32 + 3.94 + 1.96 = 7.22 > 5.00 (REFUSED!);
+    # New exact bound has max(1.32, 1.60) + 1.96 = 3.56 <= 5.00 (ALLOWED!).
+    r4 = run(tmp, 'reserve', '--job', 'stage4', '--gpu', 'H200', '--cpu', '4', '--memory-gib', '48',
+             '--work-s', '860', '--timeout-s', '940', '--startup-s', '60')
+    assert r4.returncode == 0, r4.stderr
+    # Safety check: if meter ALSO shows $2.50 burst/other spend (total > cap), reserve MUST still refuse!
+    assert run(tmp, 'dispatched', '--job', 'stage4', '--app-id', 'ap-s4').returncode == 0
+    t_stop4 = datetime.now(timezone.utc)
+    fake(tmp, meter=103.50, ephemeral=53.50, volumes=50.0, billed=23.50,
+         apps=[{'app_id': 'ap-s4', 'state': 'stopped', 'tasks': '0',
+                'created_at': (t_stop4 - timedelta(seconds=720)).isoformat(), 'stopped_at': t_stop4.isoformat()}])
+    assert run(tmp, 'complete', '--job', 'stage4').returncode == 0
+    # meter_delta = 3.50, next reserve = 2.28 -> 3.50 + 2.28 = 5.78 > 5.00 -> MUST REFUSE!
+    bad = run(tmp, 'reserve', '--job', 'stage5', '--gpu', 'H200', '--cpu', '4', '--memory-gib', '32',
+              '--work-s', '1110', '--timeout-s', '1160', '--startup-s', '60')
+    assert bad.returncode != 0 and 'REFUSED session' in bad.stderr, bad.stderr
+    # Failed job must NEVER tighten hold!
+    fake(tmp, meter=100.0, ephemeral=50.0, volumes=50.0,
+         apps=[{'app_id': 'ap-f', 'state': 'stopped', 'tasks': '0',
+                'created_at': t_start.isoformat(), 'stopped_at': t_stop.isoformat()}])
+    tmp2 = Path(tempfile.mkdtemp())
+    (tmp2 / 'modal').write_text(FAKE)
+    (tmp2 / 'modal').chmod(0o755)
+    fake(tmp2, meter=100.0, ephemeral=50.0, volumes=50.0,
+         apps=[{'app_id': 'ap-f', 'state': 'stopped', 'tasks': '0',
+                'created_at': t_start.isoformat(), 'stopped_at': t_stop.isoformat()}])
+    assert run(tmp2, 'init', '--cap', '5.0', '--workspace-left', '10.0').returncode == 0
+    assert run(tmp2, 'reserve', '--job', 'f1', '--gpu', 'H200', '--cpu', '4', '--memory-gib', '48',
+               '--work-s', '1920', '--timeout-s', '2040', '--startup-s', '120').returncode == 0
+    assert run(tmp2, 'dispatched', '--job', 'f1', '--app-id', 'ap-f').returncode == 0
+    assert run(tmp2, 'complete', '--job', 'f1', '--failed', 'oom').returncode == 0
+    led2 = json.loads((tmp2 / 'l.json').read_text())
+    assert led2['jobs']['f1']['held_usd'] == led2['jobs']['f1']['reserved_usd']
+
+
 if __name__ == '__main__':
     test_quote_and_hardware_reserve()
     test_ephemeral_compute_vs_volume_storage()
     test_flow()
+    test_tighten_hold_and_no_double_count()
     print('ok')

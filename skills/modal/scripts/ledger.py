@@ -205,8 +205,11 @@ def locked(path):
         os.replace(tmp, path)
 
 
-def held(state):
-    return sum(j['held_usd'] for j in state['jobs'].values())
+def held(state, statuses=None):
+    return sum(
+        j['held_usd'] for j in state['jobs'].values()
+        if statuses is None or j['status'] in statuses
+    )
 
 
 def cmd_quote(a):
@@ -296,19 +299,35 @@ def cmd_reserve(a):
         rec = sum(j.get('bill_usd', 0.0) for j in s['jobs'].values())
         high = max(s['meter_high_usd'], meter, s['baseline_metered_usd'] + rec)
         # Prefer compute-only `ephemeral_apps` delta for session cap when available so free_storage ticks don't skew compute spend
+        h_all = held(s)
+        h_running = held(s, ('reserved', 'dispatched'))
+        h_complete = held(s, ('complete',))
+        h_failed = held(s, ('failed',))
+        # Exact anti-double-count upper bound:
+        #   - `meter_delta` already reflects completed jobs' real spend once Modal's meter ticks (2-5 min)
+        #     plus any other workspace projects' spend.
+        #   - `rec + h_complete` strictly upper-bounds our own reconciled + completed-unreconciled jobs even
+        #     when Modal's meter lags.
+        #   - Taking `max(meter_delta, rec + h_complete) + h_running + h_failed` eliminates hourly double-counting
+        #     of finished jobs while preserving full safety against meter lag, burst overspend, and other projects.
         if ephem is not None and 'baseline_ephemeral_usd' in s:
             ephem_high = max(s.get('ephemeral_high_usd', s['baseline_ephemeral_usd']), ephem,
                              s['baseline_ephemeral_usd'] + rec)
-            spent = max(ephem_high - s['baseline_ephemeral_usd'], rec)
+            meter_delta = ephem_high - s['baseline_ephemeral_usd']
         else:
             ephem_high = None
-            spent = max(high - s['baseline_metered_usd'], rec)
-        h = held(s)
-        if spent + h + r > s['cap_usd']:
-            sys.exit(f'REFUSED session: spent {spent:.2f} + held {h:.2f} + {r:.2f} > cap {s["cap_usd"]:.2f}')
-        if high + carried + h + r + s['buffer_usd'] > s['workspace_cap_usd']:
-            sys.exit(f'REFUSED workspace: {high:.2f} + carried {carried:.2f} + held {h:.2f} + {r:.2f} + buffer > '
-                     f'{s["workspace_cap_usd"]:.2f}')
+            meter_delta = high - s['baseline_metered_usd']
+        committed = max(meter_delta, rec + h_complete) + h_running + h_failed
+        if committed + r > s['cap_usd'] + 1e-9:
+            sys.exit(
+                f'REFUSED session: committed {committed:.2f} '
+                f'(meter {meter_delta:.2f}, rec+done_held {rec + h_complete:.2f}, active_held {h_running + h_failed:.2f}) '
+                f'+ {r:.2f} > cap {s["cap_usd"]:.2f}'
+            )
+        ws_committed = max(high, s['baseline_metered_usd'] + rec + h_complete) + carried + h_running + h_failed
+        if ws_committed + r + s['buffer_usd'] > s['workspace_cap_usd'] + 1e-9:
+            sys.exit(f'REFUSED workspace: {ws_committed:.2f} (meter {high:.2f}, carried {carried:.2f}) '
+                     f'+ {r:.2f} + buffer > {s["workspace_cap_usd"]:.2f}')
         s['meter_high_usd'] = high
         if ephem_high is not None:
             s['ephemeral_high_usd'] = ephem_high
@@ -331,9 +350,49 @@ def cmd_dispatched(a):
 
 
 def cmd_complete(a):
+    t_now = now()
+    tightened_msg = None
+    # For non-failed jobs with hardware specs & app_id, check Modal server-side state:
+    # if confirmed `stopped` with `tasks == 0`, tighten held_usd from timeout worst-case down to
+    # conservative actual-duration upper bound `(actual_s + 60s) * rate_per_s * 1.15` (never exceeding reserved_usd).
+    s_snap = json.loads(Path(a.ledger).read_text())
+    j_snap = s_snap['jobs'][a.job]
+    app_info = None
+    if not a.failed and j_snap.get('app_id') and j_snap.get('hardware'):
+        try:
+            app_info = {x['app_id']: x for x in modal_json('app', 'list', '--json')}.get(j_snap['app_id'])
+        except BaseException:
+            app_info = None
+
     with locked(a.ledger) as s:
-        s['jobs'][a.job].update(status='failed' if a.failed else 'complete', reason=a.failed,
-                                finished_at=now().isoformat())   # the reservation stays held
+        j = s['jobs'][a.job]
+        j.update(status='failed' if a.failed else 'complete', reason=a.failed, finished_at=t_now.isoformat())
+        if (
+            not a.failed
+            and j.get('hardware')
+            and app_info is not None
+            and app_info.get('state') == 'stopped'
+            and str(app_info.get('tasks')) == '0'
+            and app_info.get('stopped_at')
+        ):
+            t_stop = datetime.fromisoformat(app_info['stopped_at']).astimezone(timezone.utc)
+            start_iso = app_info.get('created_at') or j.get('dispatched_at') or j['reserved_at']
+            t_start = datetime.fromisoformat(start_iso).astimezone(timezone.utc)
+            actual_s = max(1.0, (t_stop - t_start).total_seconds())
+            if a.wall_s is not None:
+                actual_s = max(actual_s, float(a.wall_s))
+            hw = j['hardware']
+            tight = math.ceil(hw['containers'] * (actual_s + 60.0) * hw['rate_per_s'] * 1.15 * 100.0) / 100.0
+            old_h = float(j['held_usd'])
+            new_h = min(old_h, tight)
+            if new_h < old_h:
+                j['held_usd'] = new_h
+                j['tightened_from_usd'] = old_h
+                j['actual_s'] = round(actual_s, 1)
+                j['stopped_verified_at'] = t_now.isoformat()
+                tightened_msg = f'completed {a.job}: verified stopped (tasks=0, {actual_s:.0f}s) -> tightened hold ${old_h:.2f} -> ${new_h:.2f}'
+    if tightened_msg:
+        print(tightened_msg)
 
 
 def cmd_reconcile(a):
@@ -411,6 +470,7 @@ def main(argv=None):
     ap.add_argument('--memory-gib', type=float, default=None, help='Requested RAM in GiB (billed as max(request, actual))')
     ap.add_argument('--memory-mb', type=float, default=None, help='Requested RAM in MiB (convenience alias for Modal memory=...)')
     ap.add_argument('--work-s', type=float, default=None, help='Expected active work seconds (for expected_usd estimate)')
+    ap.add_argument('--wall-s', type=float, default=None, help='Actual observed wall seconds from compute.json (used as floor when tightening hold on complete)')
     ap.add_argument('--timeout-s', type=float, default=None, help='Server-side function timeout in seconds (for worst-case reserve)')
     ap.add_argument('--startup-s', type=float, default=90.0, help='Container startup/cold-pull allowance in seconds')
     ap.add_argument('--overhead-s', type=float, default=152.0, help='Queue + scaledown + overshoot seconds (default 152s)')
